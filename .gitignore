@@ -1,0 +1,12 @@
+# Google Apps Script clasp local credentials and project binding
+.clasp.json
+
+# Node / tooling dependencies
+node_modules/
+npm-debug.log*
+
+# macOS / editor artifacts
+.DS_Store
+.vscode/
+.idea/
+*.swp
