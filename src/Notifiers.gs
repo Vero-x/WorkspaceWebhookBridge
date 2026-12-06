@@ -1,5 +1,5 @@
 /**
- * @fileoverview Modular webhook notification dispatchers for Telegram, Discord, and Slack.
+ * @fileoverview Modular webhook notification dispatchers for Telegram, Discord, Slack, and WhatsApp.
  * Uses UrlFetchApp with exponential-backoff retry logic, platform-specific rich formatting,
  * and isolated error handling so one platform failure never blocks others.
  */
@@ -10,6 +10,13 @@
  * @private
  */
 const DEFAULT_EMBED_COLOR_ = 0x4285f4;
+
+/**
+ * Meta Graph API version used for WhatsApp Cloud API requests.
+ * @const {string}
+ * @private
+ */
+const WHATSAPP_GRAPH_API_VERSION_ = 'v21.0';
 
 /**
  * Broadcasts a structured notification to all platforms enabled in ENABLED_PLATFORMS.
@@ -49,6 +56,7 @@ function broadcastNotification(title, message, fields = [], metadata = {}) {
     telegram: () => sendToTelegram(title, message, normalizedFields, normalizedMeta, config),
     discord: () => sendToDiscord(title, message, normalizedFields, normalizedMeta, config),
     slack: () => sendToSlack(title, message, normalizedFields, normalizedMeta, config),
+    whatsapp: () => sendToWhatsApp(title, message, normalizedFields, normalizedMeta, config),
   };
 
   config.enabledPlatforms.forEach((platform) => {
@@ -325,6 +333,123 @@ function sendToSlack(title, message, fields = [], metadata = {}, configOverride 
 }
 
 /**
+ * Dispatches a notification via the Meta WhatsApp Cloud API.
+ * Supports both free-form text messages (default when `WHATSAPP_TEMPLATE_NAME` is empty)
+ * and approved WhatsApp message templates (including `hello_world` or 2-parameter templates).
+ *
+ * @param {string} title Notification headline.
+ * @param {string} message Summary body text.
+ * @param {Array<{ name: string, value: string, inline?: boolean }>} [fields=[]] Key-value details.
+ * @param {Object} [metadata={}] Optional metadata (`source`, `linkUrl`, `linkLabel`, `timestamp`).
+ * @param {Object} [configOverride] Optional pre-loaded config from `getConfig()`.
+ * @return {{ statusCode: number, body: string }} HTTP response summary.
+ */
+function sendToWhatsApp(title, message, fields = [], metadata = {}, configOverride = null) {
+  const config = configOverride || getConfig();
+
+  if (
+    isPlaceholderValue_(config.whatsappAccessToken) ||
+    isPlaceholderValue_(config.whatsappPhoneNumberId) ||
+    isPlaceholderValue_(config.whatsappRecipientPhone)
+  ) {
+    throw new Error(
+      'WhatsApp credentials (WHATSAPP_ACCESS_TOKEN / WHATSAPP_PHONE_NUMBER_ID / WHATSAPP_RECIPIENT_PHONE) are not configured.'
+    );
+  }
+
+  const normalizedFields = normalizeFields_(fields);
+  const meta = normalizeMetadata_(metadata);
+  const recipient = config.whatsappRecipientPhone.replace(/[^\d]/g, '');
+  if (!recipient) {
+    throw new Error('WHATSAPP_RECIPIENT_PHONE must contain digits (e.g., 15551234567).');
+  }
+
+  const lines = [`*${truncateText_(title || 'Notification', 256)}*`];
+  if (message) {
+    lines.push('', truncateText_(message, 2000));
+  }
+  if (normalizedFields.length > 0) {
+    lines.push('');
+    normalizedFields.forEach((field) => {
+      lines.push(`• *${field.name}:* ${field.value}`);
+    });
+  }
+  if (meta.linkUrl) {
+    lines.push('', `${meta.linkLabel || 'Link'}: ${meta.linkUrl}`);
+  }
+  const footerParts = [];
+  if (meta.source) {
+    footerParts.push(`Source: ${meta.source}`);
+  }
+  if (meta.timestamp) {
+    footerParts.push(meta.timestamp);
+  }
+  if (footerParts.length > 0) {
+    lines.push('', `_${footerParts.join(' | ')}_`);
+  }
+
+  const formattedBody = truncateText_(lines.join('\n'), 4096);
+  const url = `https://graph.facebook.com/${WHATSAPP_GRAPH_API_VERSION_}/${encodeURIComponent(
+    config.whatsappPhoneNumberId
+  )}/messages`;
+
+  let payload;
+  if (config.whatsappTemplateName) {
+    const templateObj = {
+      name: config.whatsappTemplateName,
+      language: { code: 'en_US' },
+    };
+
+    // Meta's default `hello_world` template accepts no parameters; custom alert templates
+    // receive title ({{1}}) and compact body summary ({{2}}) as body parameters.
+    if (config.whatsappTemplateName.toLowerCase() !== 'hello_world') {
+      const compactSummary = truncateText_(
+        [message, ...normalizedFields.map((f) => `${f.name}: ${f.value}`)]
+          .filter(Boolean)
+          .join(' | '),
+        1024
+      );
+      templateObj.components = [
+        {
+          type: 'body',
+          parameters: [
+            { type: 'text', text: truncateText_(title || 'Notification', 256) },
+            { type: 'text', text: compactSummary || 'New Workspace event' },
+          ],
+        },
+      ];
+    }
+
+    payload = {
+      messaging_product: 'whatsapp',
+      to: recipient,
+      type: 'template',
+      template: templateObj,
+    };
+  } else {
+    payload = {
+      messaging_product: 'whatsapp',
+      recipient_type: 'individual',
+      to: recipient,
+      type: 'text',
+      text: {
+        preview_url: false,
+        body: formattedBody,
+      },
+    };
+  }
+
+  return postJsonWithRetry_(
+    url,
+    payload,
+    'WhatsApp',
+    config.retryMaxAttempts,
+    config.retryBaseDelayMs,
+    { Authorization: `Bearer ${config.whatsappAccessToken}` }
+  );
+}
+
+/**
  * Executes an HTTP POST request with JSON body and exponential backoff retries
  * for HTTP 429 rate limits and 5xx transient server errors.
  *
@@ -333,10 +458,18 @@ function sendToSlack(title, message, fields = [], metadata = {}, configOverride 
  * @param {string} platformName Friendly platform name for logging.
  * @param {number} maxAttempts Maximum number of attempts (>= 1).
  * @param {number} baseDelayMs Initial backoff delay in milliseconds.
+ * @param {Object<string, string>} [extraHeaders={}] Optional additional HTTP headers.
  * @return {{ statusCode: number, body: string }} Successful response object.
  * @private
  */
-function postJsonWithRetry_(url, payload, platformName, maxAttempts, baseDelayMs) {
+function postJsonWithRetry_(
+  url,
+  payload,
+  platformName,
+  maxAttempts,
+  baseDelayMs,
+  extraHeaders = {}
+) {
   const attempts = Math.max(1, maxAttempts || 3);
   const initialDelay = Math.max(250, baseDelayMs || 1000);
   const options = {
@@ -345,6 +478,9 @@ function postJsonWithRetry_(url, payload, platformName, maxAttempts, baseDelayMs
     payload: JSON.stringify(payload),
     muteHttpExceptions: true,
   };
+  if (extraHeaders && Object.keys(extraHeaders).length > 0) {
+    options.headers = extraHeaders;
+  }
 
   let lastError = null;
 

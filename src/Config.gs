@@ -15,6 +15,10 @@ const DEFAULT_SCRIPT_PROPERTIES_ = {
   TELEGRAM_CHAT_ID: 'YOUR_TELEGRAM_CHAT_ID',
   DISCORD_WEBHOOK_URL: 'https://discord.com/api/webhooks/YOUR_WEBHOOK_ID/YOUR_WEBHOOK_TOKEN',
   SLACK_WEBHOOK_URL: 'https://hooks.slack.com/services/YOUR/WEBHOOK/URL',
+  WHATSAPP_ACCESS_TOKEN: 'YOUR_WHATSAPP_ACCESS_TOKEN',
+  WHATSAPP_PHONE_NUMBER_ID: 'YOUR_WHATSAPP_PHONE_NUMBER_ID',
+  WHATSAPP_RECIPIENT_PHONE: 'YOUR_WHATSAPP_RECIPIENT_PHONE',
+  WHATSAPP_TEMPLATE_NAME: '',
   GMAIL_SEARCH_QUERY: 'is:unread label:alerts',
   ENABLED_PLATFORMS: 'telegram,discord,slack',
   GMAIL_PROCESSED_LABEL: 'WebhookBridge/Processed',
@@ -74,6 +78,10 @@ function setupProperties(overwrite = false) {
  *   telegramChatId: string,
  *   discordWebhookUrl: string,
  *   slackWebhookUrl: string,
+ *   whatsappAccessToken: string,
+ *   whatsappPhoneNumberId: string,
+ *   whatsappRecipientPhone: string,
+ *   whatsappTemplateName: string,
  *   gmailSearchQuery: string,
  *   gmailProcessedLabel: string,
  *   gmailPollIntervalMinutes: number,
@@ -117,6 +125,10 @@ function getConfig() {
     telegramChatId: readString('TELEGRAM_CHAT_ID'),
     discordWebhookUrl: readString('DISCORD_WEBHOOK_URL'),
     slackWebhookUrl: readString('SLACK_WEBHOOK_URL'),
+    whatsappAccessToken: readString('WHATSAPP_ACCESS_TOKEN'),
+    whatsappPhoneNumberId: readString('WHATSAPP_PHONE_NUMBER_ID'),
+    whatsappRecipientPhone: readString('WHATSAPP_RECIPIENT_PHONE'),
+    whatsappTemplateName: readString('WHATSAPP_TEMPLATE_NAME'),
     gmailSearchQuery: readString(
       'GMAIL_SEARCH_QUERY',
       DEFAULT_SCRIPT_PROPERTIES_.GMAIL_SEARCH_QUERY
@@ -150,6 +162,7 @@ function isPlaceholderValue_(value) {
     normalized === '' ||
     normalized.includes('YOUR_TELEGRAM_') ||
     normalized.includes('YOUR_WEBHOOK_') ||
+    normalized.includes('YOUR_WHATSAPP_') ||
     normalized.includes('/YOUR/WEBHOOK/URL')
   );
 }
@@ -189,6 +202,18 @@ function validateConfig() {
         warnings.push('Slack is enabled, but SLACK_WEBHOOK_URL is unset.');
       } else {
         activePlatforms.push('slack');
+      }
+    } else if (platform === 'whatsapp') {
+      if (
+        isPlaceholderValue_(config.whatsappAccessToken) ||
+        isPlaceholderValue_(config.whatsappPhoneNumberId) ||
+        isPlaceholderValue_(config.whatsappRecipientPhone)
+      ) {
+        warnings.push(
+          'WhatsApp is enabled, but WHATSAPP_ACCESS_TOKEN, WHATSAPP_PHONE_NUMBER_ID, or WHATSAPP_RECIPIENT_PHONE is unset.'
+        );
+      } else {
+        activePlatforms.push('whatsapp');
       }
     } else {
       warnings.push(`Unknown platform in ENABLED_PLATFORMS: "${platform}".`);
