@@ -65,6 +65,7 @@ function checkNewEmails() {
     const processedLabel = config.gmailProcessedLabel
       ? getOrCreateGmailLabel_(config.gmailProcessedLabel)
       : null;
+    const accountIdentifier = resolveReceivingAccount_(config);
     const processedSet = loadProcessedGmailKeys_();
     const cache = CacheService.getScriptCache();
 
@@ -87,7 +88,12 @@ function checkNewEmails() {
         return;
       }
 
-      const payload = buildEmailNotificationPayload_(thread, latestMessage, messages.length);
+      const payload = buildEmailNotificationPayload_(
+        thread,
+        latestMessage,
+        messages.length,
+        accountIdentifier
+      );
       const summary = broadcastNotification(
         payload.title,
         payload.message,
@@ -133,11 +139,12 @@ function clearProcessedEmailHistory() {
 }
 
 /**
- * Extracts sender, subject, snippet, attachments count, and deep link from a Gmail thread.
+ * Extracts sender, subject, snippet, receiving account, attachments count, and deep link from a Gmail thread.
  *
  * @param {GoogleAppsScript.Gmail.GmailThread} thread Matched Gmail thread.
  * @param {GoogleAppsScript.Gmail.GmailMessage} latestMessage Most recent message in the thread.
  * @param {number} messageCount Total message count in the thread.
+ * @param {string} [accountIdentifier='Primary Gmail'] Identifier of the receiving Gmail account.
  * @return {{
  *   title: string,
  *   message: string,
@@ -146,7 +153,12 @@ function clearProcessedEmailHistory() {
  * }} Structured arguments for `broadcastNotification()`.
  * @private
  */
-function buildEmailNotificationPayload_(thread, latestMessage, messageCount) {
+function buildEmailNotificationPayload_(
+  thread,
+  latestMessage,
+  messageCount,
+  accountIdentifier = 'Primary Gmail'
+) {
   const subject = (latestMessage.getSubject() || thread.getFirstMessageSubject() || '(No Subject)').trim();
   const sender = (latestMessage.getFrom() || 'Unknown Sender').trim();
   const receivedAt = latestMessage.getDate() ? latestMessage.getDate().toISOString() : new Date().toISOString();
@@ -155,6 +167,7 @@ function buildEmailNotificationPayload_(thread, latestMessage, messageCount) {
   const threadUrl = `https://mail.google.com/mail/u/0/#all/${thread.getId()}`;
 
   const fields = [
+    { name: 'Account', value: accountIdentifier, inline: true },
     { name: 'From', value: sender, inline: false },
     { name: 'Subject', value: subject, inline: false },
     { name: 'Received (UTC)', value: receivedAt, inline: true },
@@ -182,6 +195,30 @@ function buildEmailNotificationPayload_(thread, latestMessage, messageCount) {
       timestamp: receivedAt,
     },
   };
+}
+
+/**
+ * Resolves a human-readable identifier for the receiving Gmail account.
+ *
+ * @param {Object} config Loaded configuration from `getConfig()`.
+ * @return {string} Configured `ACCOUNT_LABEL`, active user email, or `'Primary Gmail'`.
+ * @private
+ */
+function resolveReceivingAccount_(config) {
+  if (config && (config.ACCOUNT_LABEL || config.accountLabel)) {
+    return config.ACCOUNT_LABEL || config.accountLabel;
+  }
+
+  try {
+    const email = Session.getActiveUser().getEmail();
+    if (email) {
+      return email;
+    }
+  } catch (err) {
+    // Fall back when Session.getActiveUser() is restricted or unavailable.
+  }
+
+  return 'Primary Gmail';
 }
 
 /**
